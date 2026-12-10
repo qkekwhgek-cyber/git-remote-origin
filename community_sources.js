@@ -15,13 +15,27 @@ const REDDIT_CANDIDATE_LIMIT = 15;
 const COMMUNITY_URL_PATTERN = /https:\/\/(?:news\.ycombinator\.com\/item\?id=\d+|www\.reddit\.com\/r\/\w+\/comments\/[^\s)\]]+)/g;
 const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
+const MARKDOWN_SAFE_CHARS = { '[': '［', ']': '］', '(': '（', ')': '）', '*': '＊', '`': 'ˋ' };
+
+function sanitizeTitle(title) {
+  return String(title)
+    .replace(/[[\]()*`]/g, ch => MARKDOWN_SAFE_CHARS[ch])
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function toSafeUrl(url) {
+  if (!/^https?:\/\//i.test(url)) return null;
+  return url.replace(/\s/g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
+}
+
 function normalizeHackerNewsHit(hit) {
   const discussionUrl = `${HN_ITEM_URL}${hit.objectID}`;
   return {
     title: hit.title.replace(/\s+/g, ' ').trim(),
     score: hit.points,
     comments: hit.num_comments,
-    url: hit.url || discussionUrl,
+    url: toSafeUrl(hit.url || '') || discussionUrl,
     discussionUrl,
   };
 }
@@ -75,7 +89,7 @@ function normalizeRedditPost(raw, subreddit) {
     title: raw.title,
     score: raw.score,
     comments: raw.comments,
-    url: `${REDDIT_BASE_URL}${raw.permalink}`,
+    url: toSafeUrl(`${REDDIT_BASE_URL}${raw.permalink}`),
     subreddit,
   };
 }
@@ -89,7 +103,7 @@ async function fetchSubredditTop(context, subreddit, knownUrls) {
     await page.waitForTimeout(2000);
     const raw = await page.evaluate(readRedditPostsInPage, REDDIT_CANDIDATE_LIMIT);
     return raw
-      .filter(p => p.title && p.permalink)
+      .filter(p => p.title && p.permalink.startsWith('/r/'))
       .map(p => normalizeRedditPost(p, subreddit))
       .filter(p => !knownUrls.has(p.url))
       .slice(0, REDDIT_LIMIT_PER_SUBREDDIT);
@@ -126,7 +140,7 @@ function buildHackerNewsSection(posts) {
   const heading = '## 🔶 Hacker News AI 인기글';
   if (posts.length === 0) return `${heading}\n\n(오늘 프론트페이지에 AI 관련 글 없음)\n`;
   const lines = posts.map((p, i) =>
-    `${i + 1}. ${p.title} (${formatVotes(p)}) — [원문](${p.url}) · [토론](${p.discussionUrl})`);
+    `${i + 1}. ${sanitizeTitle(p.title)} (${formatVotes(p)}) — [원문](${p.url}) · [토론](${p.discussionUrl})`);
   return `${heading}\n\n${lines.join('\n')}\n`;
 }
 
@@ -134,11 +148,13 @@ function buildRedditSection(posts) {
   const heading = '## 👾 Reddit 인기글 (AI 전반)';
   if (posts.length === 0) return `${heading}\n\n(수집된 글 없음)\n`;
   const lines = posts.map((p, i) =>
-    `${i + 1}. [r/${p.subreddit}] ${p.title} (${formatVotes(p)}) — [원문](${p.url})`);
+    `${i + 1}. [r/${p.subreddit}] ${sanitizeTitle(p.title)} (${formatVotes(p)}) — [원문](${p.url})`);
   return `${heading}\n\n${lines.join('\n')}\n`;
 }
 
 module.exports = {
+  sanitizeTitle,
+  toSafeUrl,
   collectKnownCommunityUrls,
   fetchHackerNewsTop,
   fetchRedditTop,
