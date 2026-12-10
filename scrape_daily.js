@@ -1,9 +1,12 @@
 /**
  * 데일리 리포트 전체 수집기
  * 실행: node scrape_daily.js
- * - AI 동향 / 브랜딩·디자인 / 마케팅·퍼널: Google News RSS (2주 이내 필터)
+ * - AI 동향 / 마케팅·퍼널: Google News RSS (2주 이내 필터)
+ * - Hacker News 인기글(추천수 포함): Algolia 공식 API
+ * - Reddit r/artificial, r/singularity 인기글(추천수 포함): Playwright
  * - @choi.openai 스레드: Playwright 브라우저 자동화
  * - 완성된 리포트 → Git push → GitHub Actions 이메일 발송
+ * - 미리보기: node scrape_daily.js --preview (preview/ 폴더에만 저장, push 안 함)
  */
 
 const https = require('https');
@@ -12,8 +15,17 @@ const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
+const {
+  collectKnownCommunityUrls,
+  fetchHackerNewsTop,
+  fetchRedditTop,
+  buildHackerNewsSection,
+  buildRedditSection,
+} = require('./community_sources');
 
 // ── 설정 ──────────────────────────────────────────────────────────
+const IS_PREVIEW = process.argv.includes('--preview');
+const PREVIEW_DIR = path.join(__dirname, 'preview');
 const MAX_NEWS_PER_CATEGORY = 8;
 const MAX_THREADS = 10;
 const DEDUP_LOOKBACK_DAYS = 3;
@@ -32,17 +44,6 @@ const NEWS_CATEGORIES = [
       'ChatGPT OpenAI',
       'Google Gemini AI',
       'Oracle AI',
-    ],
-  },
-  {
-    key: 'brand',
-    emoji: '🎨',
-    name: '브랜딩·디자인',
-    queries: [
-      'brand design trends news 2026',
-      '리브랜딩',
-      '디자인 트렌드',
-      '브랜드 디자인',
     ],
   },
   {
@@ -303,15 +304,16 @@ function buildThreadsSection(posts) {
   return `## 📱 @choi.openai 오늘의 스레드\n\n${lines.join('\n')}\n`;
 }
 
-function buildReport(today, newsSections, threadPosts) {
-  const header = `# AI·브랜딩 트렌드 데일리 리포트\n**날짜:** ${today} | **수집 기준:** 최근 2주 이내 자료만 포함\n\n---\n\n`;
-  const sections = newsSections.join('\n---\n\n') + '\n---\n\n' + buildThreadsSection(threadPosts);
-  return header + sections;
+function buildReport(today, newsSections, communitySections, threadPosts) {
+  const header = `# AI·마케팅 트렌드 데일리 리포트\n**날짜:** ${today} | **수집 기준:** 뉴스는 최근 2주 이내, 커뮤니티는 당일 인기글\n\n---\n\n`;
+  const allSections = [...newsSections, ...communitySections, buildThreadsSection(threadPosts)];
+  return header + allSections.join('\n---\n\n');
 }
 
 function writeReport(today, content) {
-  if (!fs.existsSync(REPORTS_DIR)) fs.mkdirSync(REPORTS_DIR, { recursive: true });
-  const filePath = path.join(REPORTS_DIR, `${today}.md`);
+  const outputDir = IS_PREVIEW ? PREVIEW_DIR : REPORTS_DIR;
+  if (!fs.existsSync(outputDir)) fs.mkdirSync(outputDir, { recursive: true });
+  const filePath = path.join(outputDir, `${today}.md`);
   fs.writeFileSync(filePath, content, 'utf-8');
   console.log(`\n[파일] ${filePath}`);
   return filePath;
@@ -350,17 +352,30 @@ async function main() {
     newsSections.push(buildNewsSection(category, items));
   }
 
-  // 2. Threads 수집 (Playwright)
+  // 2. 커뮤니티 인기글 수집 (Hacker News, Reddit)
+  const knownCommunityUrls = collectKnownCommunityUrls(REPORTS_DIR, DEDUP_LOOKBACK_DAYS);
+  const hackerNewsPosts = await fetchHackerNewsTop(knownCommunityUrls);
+  const redditPosts = await fetchRedditTop(knownCommunityUrls).catch(e => {
+    console.warn(`  [Reddit 오류] ${e.message}`);
+    return [];
+  });
+  const communitySections = [buildHackerNewsSection(hackerNewsPosts), buildRedditSection(redditPosts)];
+
+  // 3. Threads 수집 (Playwright)
   const knownUrls = collectKnownThreadUrls();
   const allPosts = await scrapeThreads();
   const newPosts = allPosts.filter(p => p.content.length > 0 && !knownUrls.has(p.url)).slice(0, MAX_THREADS);
   console.log(`  → 신규 ${newPosts.length}개 (전체 ${allPosts.length}개)`);
 
-  // 3. 리포트 작성
-  const content = buildReport(today, newsSections, newPosts);
+  // 4. 리포트 작성
+  const content = buildReport(today, newsSections, communitySections, newPosts);
   writeReport(today, content);
 
-  // 4. Git push
+  // 5. Git push (미리보기에서는 건너뜀)
+  if (IS_PREVIEW) {
+    console.log('[미리보기] push 하지 않았습니다. preview/ 폴더의 파일만 생성됨');
+    return;
+  }
   gitPush(today);
 }
 
